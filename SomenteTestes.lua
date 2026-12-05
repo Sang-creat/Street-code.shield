@@ -96,7 +96,7 @@ local IndividualGears = {
     {Name = "Espada Biografic", Color = Color3.fromRGB(192, 57, 43), ID = 66416579, Active = false},
     {Name = "Sabre de Luz", Color = Color3.fromRGB(39, 174, 96), ID = 1208300505, Active = false},
     {Name = "Braços de Kaiju", Color = Color3.fromRGB(142, 68, 173), ID = 1117745433, Active = false},
-    {Name = "Espada Periastron de Páscoa", Color = Color3.fromRGB(211, 84, 0), ID = 236441643, Active = false}
+    {Name = "Espada Periastron de Páscoa", Color = Color3.fromRGB(211, 84, 0), ID = 233520257, Active = false}
 }
 
 -- Remove GUI anterior se já existir
