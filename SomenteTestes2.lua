@@ -26,13 +26,16 @@ local selectedTargetPlayer = nil -- Mantido como alvo principal para Abas 4, 5 e
 
 local giftFreezeActive = false
 local loopBringActive = false
+local kaijuPoseActive = false -- Alterna entre Pose Normal e Pose Arremesso Kaiju
 local loopGotoEnabled = false
 local activeLoopTarget = nil
 local loopTask = nil
 local isTeleporting = false
 
 local multiLoopBringConn = nil
+local multiLoopBringSteppedConn = nil
 local multiFreezeTask = nil
+local lastBroughtCFrame = {} -- [UserId] = CFrame
 
 -- Variáveis de Controle Global (8ª Aba - Void, Fling e WalkFling)
 getgenv().SelectedTarget = getgenv().SelectedTarget or nil
@@ -105,6 +108,10 @@ local IndividualGears = {
     {Name = "Espada Periastron de Páscoa", Color = Color3.fromRGB(211, 84, 0), ID = 233520257, Active = false}
 }
 
+-- Forward declarations
+local setMultiLoopBring
+local releasePlayerLocalPhysics
+
 -- Remove GUI anterior se já existir
 if CoreGui:FindFirstChild("TrollHubMobile") then
     CoreGui.TrollHubMobile:Destroy()
@@ -170,7 +177,6 @@ Instance.new("UICorner", CloseScriptBtn).CornerRadius = UDim.new(0, 6)
 
 CloseScriptBtn.MouseButton1Click:Connect(function()
     giftFreezeActive = false
-    loopBringActive = false
     loopGotoEnabled = false
     reachActive = false
     boxReachActive = false
@@ -187,7 +193,9 @@ CloseScriptBtn.MouseButton1Click:Connect(function()
     getgenv().VoidModeActive = false
     getgenv().FlingModeActive = false
 
+    if setMultiLoopBring then setMultiLoopBring(false) end
     if multiLoopBringConn then multiLoopBringConn:Disconnect() end
+    if multiLoopBringSteppedConn then multiLoopBringSteppedConn:Disconnect() end
     if multiFreezeTask then task.cancel(multiFreezeTask) end
     if reachConnection then reachConnection:Disconnect() end
     if boxReachConnection then boxReachConnection:Disconnect() end
@@ -250,7 +258,7 @@ local function createPage()
 end
 
 local PageAlvo = createPage()
-local PageTroll = createPage()
+local PageTroll, TrollLayout = createPage()
 local PageGears = createPage()
 local PageCombat, CombatLayout = createPage()
 local PageExtra, ExtraLayout = createPage()
@@ -392,7 +400,11 @@ local function refreshPlayerList()
             
             pBtn.MouseButton1Click:Connect(function()
                 if selectedTargets[plr.UserId] then
+                    local removedPlr = selectedTargets[plr.UserId]
                     selectedTargets[plr.UserId] = nil
+                    if releasePlayerLocalPhysics then
+                        releasePlayerLocalPhysics(removedPlr)
+                    end
                     pBtn.BackgroundColor3 = Color3.fromRGB(50, 50, 60)
                     pBtn.Text = " " .. plr.Name .. " (ID: " .. plr.UserId .. ")"
                 else
@@ -414,6 +426,11 @@ local function refreshPlayerList()
 end
 
 ClearTargetsBtn.MouseButton1Click:Connect(function()
+    for _, plr in pairs(selectedTargets) do
+        if releasePlayerLocalPhysics then
+            releasePlayerLocalPhysics(plr)
+        end
+    end
     selectedTargets = {}
     refreshPlayerList()
 end)
@@ -424,6 +441,7 @@ Players.PlayerRemoving:Connect(function(plr)
     if selectedTargets[plr.UserId] then
         selectedTargets[plr.UserId] = nil
     end
+    lastBroughtCFrame[plr.UserId] = nil
     refreshPlayerList()
 end)
 
@@ -562,14 +580,100 @@ FreezeToggleBtn.MouseButton1Click:Connect(function()
     end
 end)
 
--- Multi-LoopBring (Todos juntos no mesmo ponto a 2.5 studs na frente + persistente após morte)
-local function setMultiLoopBring(active)
+-- Multi-LoopBring (Pose Normal 2.5s ou Pose Arremesso Kaiju 1.2Y / -2.8Z / -25° + no-clip no Stepped)
+releasePlayerLocalPhysics = function(plr)
+    if not plr then return end
+    local tChar = plr.Character
+    if not tChar then return end
+    pcall(function()
+        for _, part in ipairs(tChar:GetDescendants()) do
+            if part:IsA("BasePart") then
+                part.AssemblyLinearVelocity = Vector3.zero
+                part.AssemblyAngularVelocity = Vector3.zero
+                part.Velocity = Vector3.zero
+                part.RotVelocity = Vector3.zero
+            end
+        end
+        local hum = tChar:FindFirstChildOfClass("Humanoid")
+        if hum then
+            hum.PlatformStand = false
+        end
+    end)
+    lastBroughtCFrame[plr.UserId] = nil
+end
+
+local function applyNoCollideToCharacter(char)
+    if not char then return end
+    for _, part in ipairs(char:GetDescendants()) do
+        if part:IsA("BasePart") then
+            part.CanCollide = false
+            part.AssemblyAngularVelocity = Vector3.zero
+            part.RotVelocity = Vector3.zero
+        end
+    end
+end
+
+local LoopBringBtn = Instance.new("TextButton", PageTroll)
+LoopBringBtn.BackgroundColor3 = Color3.fromRGB(180, 100, 50)
+LoopBringBtn.Size = UDim2.new(0.9, 0, 0, 36)
+LoopBringBtn.Font = Enum.Font.SourceSansBold
+LoopBringBtn.Text = "Multi-LoopBring (Fantasmas): OFF"
+LoopBringBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+LoopBringBtn.TextSize = 13
+Instance.new("UICorner", LoopBringBtn).CornerRadius = UDim.new(0, 6)
+
+-- Seletor rápido de Pose (Normal vs. Arremesso Kaiju / Void)
+local PoseModeBtn = Instance.new("TextButton", PageTroll)
+PoseModeBtn.BackgroundColor3 = Color3.fromRGB(55, 95, 140)
+PoseModeBtn.Size = UDim2.new(0.9, 0, 0, 34)
+PoseModeBtn.Font = Enum.Font.SourceSansBold
+PoseModeBtn.Text = "Pose LoopBring: NORMAL (0, 0, -2.5)"
+PoseModeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+PoseModeBtn.TextSize = 12
+Instance.new("UICorner", PoseModeBtn).CornerRadius = UDim.new(0, 6)
+
+PoseModeBtn.MouseButton1Click:Connect(function()
+    kaijuPoseActive = not kaijuPoseActive
+    if kaijuPoseActive then
+        PoseModeBtn.BackgroundColor3 = Color3.fromRGB(142, 68, 173)
+        PoseModeBtn.Text = "Pose LoopBring: KAIJU VOID (+1.2Y | -25°)"
+    else
+        PoseModeBtn.BackgroundColor3 = Color3.fromRGB(55, 95, 140)
+        PoseModeBtn.Text = "Pose LoopBring: NORMAL (0, 0, -2.5)"
+    end
+end)
+
+setMultiLoopBring = function(active)
     loopBringActive = active
     if multiLoopBringConn then
         multiLoopBringConn:Disconnect()
         multiLoopBringConn = nil
     end
-    if not active then return end
+    if multiLoopBringSteppedConn then
+        multiLoopBringSteppedConn:Disconnect()
+        multiLoopBringSteppedConn = nil
+    end
+
+    if not active then
+        for userId, plr in pairs(selectedTargets) do
+            releasePlayerLocalPhysics(plr)
+        end
+        table.clear(lastBroughtCFrame)
+        LoopBringBtn.BackgroundColor3 = Color3.fromRGB(180, 100, 50)
+        LoopBringBtn.Text = "Multi-LoopBring (Fantasmas): OFF"
+        return
+    end
+
+    multiLoopBringSteppedConn = RunService.Stepped:Connect(function()
+        if not loopBringActive then return end
+        for _, plr in pairs(selectedTargets) do
+            if plr and plr.Parent == Players and plr.Character then
+                pcall(function()
+                    applyNoCollideToCharacter(plr.Character)
+                end)
+            end
+        end
+    end)
 
     multiLoopBringConn = RunService.Heartbeat:Connect(function()
         if not loopBringActive then return end
@@ -578,35 +682,33 @@ local function setMultiLoopBring(active)
         local myHRP = mChar and mChar:FindFirstChild("HumanoidRootPart")
         if not myHRP then return end
 
+        local targetCFrame
+        if kaijuPoseActive then
+            -- 2.8 studs à frente, 1.2 studs acima do piso (sem atrito) e inclinado 25° para trás
+            targetCFrame = myHRP.CFrame * CFrame.new(0, 1.2, -2.8) * CFrame.Angles(math.rad(-25), 0, 0)
+        else
+            -- Pose padrão reta a 2.5 studs na frente
+            targetCFrame = myHRP.CFrame * CFrame.new(0, 0, -2.5)
+        end
+
         for _, plr in pairs(selectedTargets) do
             if plr and plr.Parent == Players then
                 local tChar = plr.Character
                 local targetHRP = tChar and tChar:FindFirstChild("HumanoidRootPart")
                 if targetHRP then
                     pcall(function()
-                        for _, part in ipairs(tChar:GetDescendants()) do
-                            if part:IsA("BasePart") and part.CanCollide then
-                                part.CanCollide = false
-                            end
-                        end
-                        targetHRP.CFrame = myHRP.CFrame * CFrame.new(0, 0, -2.5)
+                        applyNoCollideToCharacter(tChar)
+                        targetHRP.CFrame = targetCFrame
                         targetHRP.AssemblyLinearVelocity = Vector3.zero
+                        targetHRP.AssemblyAngularVelocity = Vector3.zero
                         targetHRP.Velocity = Vector3.zero
+                        lastBroughtCFrame[plr.UserId] = targetCFrame
                     end)
                 end
             end
         end
     end)
 end
-
-local LoopBringBtn = Instance.new("TextButton", PageTroll)
-LoopBringBtn.BackgroundColor3 = Color3.fromRGB(180, 100, 50)
-LoopBringBtn.Size = UDim2.new(0.9, 0, 0, 36)
-LoopBringBtn.Font = Enum.Font.SourceSansBold
-LoopBringBtn.Text = "Multi-LoopBring (Fantasmas 2.5s): OFF"
-LoopBringBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-LoopBringBtn.TextSize = 13
-Instance.new("UICorner", LoopBringBtn).CornerRadius = UDim.new(0, 6)
 
 LoopBringBtn.MouseButton1Click:Connect(function()
     if #getSelectedList() == 0 then
@@ -617,11 +719,9 @@ LoopBringBtn.MouseButton1Click:Connect(function()
     local nextState = not loopBringActive
     if nextState then
         LoopBringBtn.BackgroundColor3 = Color3.fromRGB(50, 180, 50)
-        LoopBringBtn.Text = "Multi-LoopBring (Fantasmas 2.5s): ON"
+        LoopBringBtn.Text = "Multi-LoopBring (Fantasmas): ON"
         setMultiLoopBring(true)
     else
-        LoopBringBtn.BackgroundColor3 = Color3.fromRGB(180, 100, 50)
-        LoopBringBtn.Text = "Multi-LoopBring (Fantasmas 2.5s): OFF"
         setMultiLoopBring(false)
     end
 end)
@@ -1777,7 +1877,7 @@ RunService.Heartbeat:Connect(function()
             local hrp = char:FindFirstChild("HumanoidRootPart")
             if hrp and hrp.Position.Y < -300 then
                 hrp.CFrame = CFrame.new(VOID_POSITION)
-                hrp.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+                hrp.AssemblyLinearVelocity = Vector3.zero
             end
         end
     end
@@ -1827,10 +1927,10 @@ task.spawn(function()
                 if tHum and tHum.Health > 0 and myHrp then
                     if tForceField then
                         myHrp.CFrame = CFrame.new(VOID_POSITION)
-                        myHrp.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+                        myHrp.AssemblyLinearVelocity = Vector3.zero
                     else
                         local offset = tHrp.CFrame.LookVector * -1
-                        myHrp.CFrame = CFrame.new(tHrp.Position + offset + Vector3.new(0, 0, 0), tHrp.Position)
+                        myHrp.CFrame = CFrame.new(tHrp.Position + offset, tHrp.Position)
                         
                         local startTime = tick()
                         local successKill = false
@@ -1898,7 +1998,7 @@ RunService.Stepped:Connect(function()
             
             if tHrp and myHrp and myHum then
                 myHrp.CFrame = tHrp.CFrame * CFrame.new(0, 0, 1.5)
-                myHrp.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+                myHrp.AssemblyLinearVelocity = Vector3.zero
                 myHum.PlatformStand = false
             end
         end
@@ -1958,7 +2058,7 @@ local function stopWalkFlingLogic()
     if character then
         local root = getRoot(character)
         if root then
-            root.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+            root.AssemblyLinearVelocity = Vector3.zero
         end
     end
 end
@@ -1993,10 +2093,11 @@ end)
 monitorCharacterFling()
 
 -- Ajustes finais de CanvasSize das abas
+PageTroll.CanvasSize = UDim2.new(0, 0, 0, TrollLayout.AbsoluteContentSize.Y + 20)
 PageCombat.CanvasSize = UDim2.new(0, 0, 0, CombatLayout.AbsoluteContentSize.Y + 20)
 PageExtra.CanvasSize = UDim2.new(0, 0, 0, ExtraLayout.AbsoluteContentSize.Y + 20)
 PageProt.CanvasSize = UDim2.new(0, 0, 0, ProtLayout.AbsoluteContentSize.Y + 20)
 PageIndiv.CanvasSize = UDim2.new(0, 0, 0, IndivLayout.AbsoluteContentSize.Y + 20)
 PageFlingVoid.CanvasSize = UDim2.new(0, 0, 0, FlingVoidLayout.AbsoluteContentSize.Y + 20)
 
-print("Troll Hub Master Mobile (Multi-Alvo) carregado com sucesso!")
+print("Troll Hub Master Mobile (Pose Kaiju + Multi-Alvo) carregado com sucesso!")
